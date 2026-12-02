@@ -9,116 +9,149 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.io.File
 
 class PlayerController(private val app: App) {
-    val player: ExoPlayer = ExoPlayer.Builder(app)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(app.dataSourceFactory))
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                .build(), true
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .setWakeMode(C.WAKE_MODE_NETWORK)
-        .build()
+val player: ExoPlayer = ExoPlayer.Builder(app)
+.setAudioAttributes(
+AudioAttributes.Builder()
+.setUsage(C.USAGE_MEDIA)
+.setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+.build(), true
+)
+.setHandleAudioBecomingNoisy(true)
+.setWakeMode(C.WAKE_MODE_LOCAL)
+.build()
 
-    var queue by mutableStateOf<List<Track>>(emptyList())
-        private set
-    var current by mutableStateOf<Track?>(null)
-        private set
-    var playing by mutableStateOf(false)
-        private set
-    var position by mutableLongStateOf(0L)
-        private set
-    var duration by mutableLongStateOf(0L)
-        private set
-    var shuffle by mutableStateOf(false)
-        private set
-    var repeat by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
+var queue by mutableStateOf<List<Track>>(emptyList())
+private set
+var current by mutableStateOf<Track?>(null)
+private set
+var playing by mutableStateOf(false)
+private set
+var position by mutableLongStateOf(0L)
+private set
+var duration by mutableLongStateOf(0L)
+private set
+var shuffle by mutableStateOf(false)
+private set
+var repeat by mutableStateOf(false)
+private set
+var error by mutableStateOf<String?>(null)
 
-    init {
-        player.addListener(object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                playing = isPlaying
-            }
+private var idx = 0
+private var job: Job? = null
 
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                val t = queue.firstOrNull { it.id == mediaItem?.mediaId }
-                current = t
-                error = null
-                if (t != null) app.store.addRecent(t)
-            }
+init {
+player.addListener(object : Player.Listener {
+override fun onIsPlayingChanged(isPlaying: Boolean) {
+playing = isPlaying
+}
 
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (player.duration > 0) duration = player.duration
-            }
+override fun onPlaybackStateChanged(playbackState: Int) {
+if (player.duration > 0) duration = player.duration
+if (playbackState == Player.STATE_ENDED) autoNext()
+}
 
-            override fun onPlayerError(e: PlaybackException) {
-                error = "Ошибка воспроизведения: ${e.errorCodeName}"
-            }
-        })
-    }
+override fun onPlayerError(e: PlaybackException) {
+error = "Ошибка воспроизведения: " + e.errorCodeName
+}
+})
+}
 
-    private fun item(t: Track): MediaItem {
-        // скачанный трек играем по сохранённой ссылке, чтобы сработал офлайн-кэш
-        val src = if (app.isDownloaded(t.id)) (app.store.downloadedTrack(t.id) ?: t) else t
-        val b = MediaItem.Builder()
-            .setMediaId(t.id)
-            .setUri(Uri.parse(src.url))
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(t.title)
-                    .setArtist(t.artist)
-                    .apply { t.cover?.let { setArtworkUri(Uri.parse(it)) } }
-                    .build()
-            )
-        if (src.url.contains(".m3u8")) b.setMimeType(MimeTypes.APPLICATION_M3U8)
-        return b.build()
-    }
+fun play(list: List<Track>, index: Int) {
+if (list.isEmpty()) return
+queue = list
+idx = index.coerceIn(0, list.size - 1)
+startCurrent()
+}
 
-    fun play(list: List<Track>, index: Int) {
-        if (list.isEmpty()) return
-        queue = list
-        current = list[index]
-        error = null
-        app.store.addRecent(list[index])
-        player.setMediaItems(list.map { item(it) }, index, 0L)
-        player.prepare()
-        player.playWhenReady = true
-    }
+private fun startCurrent() {
+val t = queue.getOrNull(idx) ?: return
+current = t
+error = "Загрузка трека…"
+position = 0L
+duration = 0L
+app.store.addRecent(t)
+job?.cancel()
+job = app.scope.launch {
+try {
+val path = app.tg.localPath(t)
+val mi = MediaItem.Builder()
+.setMediaId(t.id)
+.setUri(Uri.fromFile(File(path)))
+.setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist).build())
+.build()
+player.setMediaItem(mi)
+player.prepare()
+player.playWhenReady = true
+error = null
+} catch (e: CancellationException) {
+throw e
+} catch (e: Exception) {
+error = "Не удалось загрузить трек: " + (e.message ?: "")
+}
+}
+}
 
-    fun toggle() { if (player.isPlaying) player.pause() else player.play() }
-    fun next() = player.seekToNext()
-    fun prev() = player.seekToPrevious()
-    fun seek(ms: Long) = player.seekTo(ms)
+private fun autoNext() {
+if (queue.isEmpty()) return
+if (repeat || shuffle || idx < queue.size - 1) next()
+}
 
-    fun toggleShuffle() {
-        shuffle = !shuffle
-        player.shuffleModeEnabled = shuffle
-    }
+fun toggle() {
+if (player.isPlaying) player.pause() else player.play()
+}
 
-    fun toggleRepeat() {
-        repeat = !repeat
-        player.repeatMode = if (repeat) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
-    }
+fun next() {
+if (queue.isEmpty()) return
+idx = if (shuffle && queue.size > 1) {
+var n = idx
+while (n == idx) n = queue.indices.random()
+n
+} else {
+(idx + 1) % queue.size
+}
+startCurrent()
+}
 
-    fun stop() {
-        player.stop()
-        player.clearMediaItems()
-        current = null
-        queue = emptyList()
-    }
+fun prev() {
+if (queue.isEmpty()) return
+if (position > 3000L) {
+player.seekTo(0L)
+return
+}
+idx = (idx - 1 + queue.size) % queue.size
+startCurrent()
+}
 
-    fun tick() {
-        position = player.currentPosition
-        if (player.duration > 0) duration = player.duration
-    }
+fun seek(ms: Long) = player.seekTo(ms)
+
+fun toggleShuffle() {
+shuffle = !shuffle
+}
+
+fun toggleRepeat() {
+repeat = !repeat
+}
+
+fun stop() {
+job?.cancel()
+player.stop()
+player.clearMediaItems()
+current = null
+queue = emptyList()
+error = null
+}
+
+fun tick() {
+position = player.currentPosition
+if (player.duration > 0) duration = player.duration
+}
 }
