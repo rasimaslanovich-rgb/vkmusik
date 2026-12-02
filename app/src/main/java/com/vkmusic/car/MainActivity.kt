@@ -16,6 +16,6 @@ class MainActivity : ComponentActivity() {
             it.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         val app = application as App
-        setContent { AppRoot(app) }
+        setContent { TgRoot(app) }
     }
 }
