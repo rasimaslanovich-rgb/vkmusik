@@ -25,7 +25,11 @@ tg = TgClient(this)
 store.downloaded.forEach { dl[it.id] = DlState(Download.STATE_COMPLETED, 100) }
 player = PlayerController(this)
 MediaSession.Builder(this, player.player).build()
+if (Keys.API_ID != 0 && Keys.API_HASH.isNotBlank() && (tg.apiId != Keys.API_ID || tg.apiHash != Keys.API_HASH)) {
+tg.saveApi(Keys.API_ID, Keys.API_HASH)
+} else {
 tg.start()
+}
 }
 
 fun download(t: Track) {
